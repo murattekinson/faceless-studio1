@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { PROJECT_ROOT } from "./env";
+import { channelProfilePrompt } from "./channels";
 
 export interface ClaudeRunOptions {
   claudeBin: string;
@@ -112,8 +113,9 @@ export function scriptPrompt(params: {
   const words = Math.round(params.durationMinutes * 150);
   const lo = Math.round(words * 0.85);
   const hi = Math.round(words * 1.15);
+  const profile = channelProfilePrompt(params.channel);
   return `Önce ${path.join(PROJECT_ROOT, ".claude/skills/longform-script/SKILL.md")} dosyasını oku ve oradaki tüm kurallara uy.
-
+${profile ? `\n${profile}\n` : ""}
 Görev: "${params.channel}" kanalı için "${params.topic}" konulu long-form seslendirme scripti yaz.
 Hedef süre ${params.durationMinutes} dakika (yaklaşık ${lo}–${hi} kelime).
 
@@ -146,8 +148,9 @@ export function editPrompt(params: {
   outputDir: string;
   ffmpegDir: string;
 }): string {
+  const profile = channelProfilePrompt(params.channel);
   return `Önce ${path.join(PROJECT_ROOT, ".claude/skills/faceless-video-uretim/SKILL.md")} dosyasını oku ve oradaki kurallara uy. Bu, Claude Code ortamında (Murat'ın Mac'inde, localhost otomasyonu içinde) çalışan TAM OTOMATİK bir üretimdir; skill'deki bulut-konteyner/device_bash/SendUserFile mekanizmaları yerine doğrudan Bash ve dosya araçlarını kullan.
-
+${profile ? `\n${profile}\n` : ""}
 Kanal: ${params.channel}
 Konu: ${params.topic}
 
@@ -163,7 +166,8 @@ Ortam:
 - Ara dosyalar: ${path.join(params.jobDir, "edit")} klasörüne.
 
 Tam otomatik kurallar (skill'in onay akışının yerine geçer):
-- Onay/önizleme için DURMA: 90 saniyelik önizleme gönderip bekleme yok, fotoğraf indirme onayı yok. Kendi contact-sheet kare kontrolünü yap, sorunları kendin düzelt, devam et.
+- Erken önizleme (bilgilendirme, onay kapısı DEĞİL): kurguya başlarken ÖNCE videonun ilk ~90 saniyesini (intro + ilk chapter kartı) 720p düşük boyutlu (crf 26 civarı) bir MP4 olarak ${path.join(params.jobDir, "preview.mp4")} yoluna render edip kaydet; panel bu dosyayı otomatik gösterir. Dosyayı yazdıktan SONRA onay/geri bildirim BEKLEMEDEN tam üretime devam et.
+- Onay/önizleme için DURMA: önizlemeyi gönderip bekleme yok, fotoğraf indirme onayı yok. Kendi contact-sheet kare kontrolünü yap, sorunları kendin düzelt, devam et.
 - Görsel gerekiyorsa yalnızca lisansı açık (kamu malı/CC) Wikimedia görsellerini kullan; erişemiyorsan veya emin değilsen fotoğrafsız, kodla çizilmiş sahnelerle ilerle.
 - Thumbnail: 3-4 varyant, tam renkli ve tanınır; soluk line-art thumbnail YAPMA. Fotoğraf yoksa güçlü tipografik + kodla çizilmiş varyant yap.
 

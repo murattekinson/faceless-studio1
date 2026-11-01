@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs";
-import { CHANNELS, loadEnvLocal, voiceIdForChannel, type Channel } from "@/lib/env";
+import { loadEnvLocal } from "@/lib/env";
+import { isValidChannel, voiceIdForChannel } from "@/lib/channels";
 import {
   findRunningJob,
   listJobs,
@@ -26,12 +27,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Geçersiz istek gövdesi." }, { status: 400 });
   }
 
-  const channel = body.channel as Channel;
+  const channel = (body.channel ?? "").trim();
   const topic = (body.topic ?? "").trim();
   const durationMinutes = Number(body.durationMinutes) || 10;
 
-  if (!CHANNELS.includes(channel)) {
-    return NextResponse.json({ error: "Kanal seç: machineink, Scamrupt veya What If." }, { status: 400 });
+  if (!channel || !isValidChannel(channel)) {
+    return NextResponse.json(
+      { error: "Geçersiz kanal. Yerleşik bir kanal (machineink, Scamrupt, What If) veya kayıtlı özel kanal id'si seç." },
+      { status: 400 }
+    );
   }
   if (topic.length < 3) {
     return NextResponse.json({ error: "Konu yaz (en az 3 karakter)." }, { status: 400 });

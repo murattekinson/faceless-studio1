@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
-import { PROJECT_ROOT, type Channel } from "./env";
+import { PROJECT_ROOT } from "./env";
 
 export type JobStep = "script" | "tts" | "edit" | "check";
 export type JobStatus = "running" | "done" | "failed";
 
 export interface Job {
   id: string;
-  channel: Channel;
+  /** Yerleşik kanal adı ("machineink", "Scamrupt", "What If") veya özel kanal id'si. */
+  channel: string;
   topic: string;
   /** Hedef süre, dakika. */
   durationMinutes: number;

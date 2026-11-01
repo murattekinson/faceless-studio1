@@ -36,15 +36,5 @@ export function loadEnvLocal(): Record<string, string> {
   return result;
 }
 
-export type Channel = "machineink" | "Scamrupt" | "What If";
-
-export const CHANNELS: Channel[] = ["machineink", "Scamrupt", "What If"];
-
-export function voiceIdForChannel(env: Record<string, string>, channel: Channel): string {
-  const byChannel: Record<Channel, string | undefined> = {
-    machineink: env.ELEVENLABS_VOICE_MACHINEINK,
-    Scamrupt: env.ELEVENLABS_VOICE_SCAMRUPT,
-    "What If": env.ELEVENLABS_VOICE_WHATIF,
-  };
-  return byChannel[channel] || env.ELEVENLABS_VOICE_ID || "";
-}
+// Kanal tanımları ve voiceIdForChannel artık src/lib/channels.ts içinde:
+// yerleşik 3 kanal + data/channels.json'daki özel kanallar.

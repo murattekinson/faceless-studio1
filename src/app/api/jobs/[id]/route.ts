@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
-import { findRunningJob, logPath, readJob } from "@/lib/jobs";
+import { findRunningJob, jobDir, logPath, readJob } from "@/lib/jobs";
 
 export const dynamic = "force-dynamic";
 
@@ -37,5 +37,7 @@ export async function GET(
     }
   }
 
-  return NextResponse.json({ job, log, notes });
+  const hasPreview = fs.existsSync(path.join(jobDir(id), "preview.mp4"));
+
+  return NextResponse.json({ job, log, notes, hasPreview });
 }

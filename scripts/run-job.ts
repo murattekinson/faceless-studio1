@@ -9,7 +9,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import ffmpegStatic from "ffmpeg-static";
-import { loadEnvLocal, voiceIdForChannel, PROJECT_ROOT } from "../src/lib/env";
+import { loadEnvLocal, PROJECT_ROOT } from "../src/lib/env";
+import { voiceIdForChannel } from "../src/lib/channels";
 import { jobDir, logPath, readJob, updateJob } from "../src/lib/jobs";
 import { synthesize } from "../src/lib/elevenlabs";
 import { runClaude, scriptPrompt, scriptFixPrompt, editPrompt } from "../src/lib/claude";
