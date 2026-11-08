@@ -8,16 +8,30 @@ export interface WordTiming {
   end: number;
 }
 
-interface ElevenAlignment {
-  characters: string[];
-  character_start_times_seconds: number[];
-  character_end_times_seconds: number[];
+/** ai33 transcript JSON'undaki kelime kaydı (ElevenLabs Scribe biçimi). */
+interface Ai33Word {
+  text: string;
+  start: number;
+  end: number;
+  type: string;
+}
+
+interface Ai33Task {
+  status: string;
+  progress?: number;
+  error_message?: string;
+  metadata?: {
+    audio_url?: string | null;
+    json_url?: string;
+    transcript_status?: string;
+  };
 }
 
 interface ChunkResult {
   file: string;
   text: string;
-  alignment: ElevenAlignment;
+  /** Parça başına göre kelime zamanları. */
+  words: WordTiming[];
   /** Dosyanın gerçek süresi (ffmpeg ile ölçülür, kuyruk sessizliği dahil). */
   duration: number;
 }
@@ -76,42 +90,105 @@ export function chunkText(text: string, maxLen = 2500): string[] {
   return chunks;
 }
 
-async function requestChunk(
-  opts: TtsOptions,
-  text: string,
-  previousText: string | undefined,
-  nextText: string | undefined,
-  index: number
-): Promise<ChunkResult> {
-  const url = `https://api.elevenlabs.io/v1/text-to-speech/${opts.voiceId}/with-timestamps?output_format=mp3_44100_128`;
-  const body: Record<string, unknown> = { text, model_id: opts.modelId };
-  if (previousText) body.previous_text = previousText;
-  if (nextText) body.next_text = nextText;
+const AI33_BASE = "https://api.ai33.pro";
+const VOICE_PREFIXES = ["elevenlabs_", "minimax_", "clone_", "edge_", "kokoro_", "vbee_", "fishaudio_"];
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** ai33 v3 ses kimliği ister: önek yoksa ElevenLabs sesi kabul edilir. */
+function ai33VoiceId(voiceId: string): string {
+  return VOICE_PREFIXES.some((p) => voiceId.startsWith(p)) ? voiceId : `elevenlabs_${voiceId}`;
+}
+
+/** ai33 yanıtlarında hata HTTP 200 ile de gelebilir; success alanını kontrol eder. */
+async function ai33Json<T>(res: Response): Promise<T> {
+  const raw = await res.text();
+  let data: { success?: boolean; message?: string } & Record<string, unknown>;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw Object.assign(new Error(`HTTP ${res.status}: ${raw.slice(0, 500)}`), { status: res.status });
+  }
+  if (!res.ok || data.success === false) {
+    throw Object.assign(new Error(`HTTP ${res.status}: ${raw.slice(0, 500)}`), { status: res.status });
+  }
+  return data as T;
+}
+
+async function download(url: string, file: string): Promise<void> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`İndirme başarısız (HTTP ${res.status}): ${url}`);
+  fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+}
+
+/** Görev bitene kadar /v3/task/{id} sorgular (ses + transcript hazır olunca döner). */
+async function waitForTask(opts: TtsOptions, taskId: string, index: number): Promise<Ai33Task> {
+  const deadline = Date.now() + 15 * 60 * 1000;
+  let lastProgress = -1;
+  while (Date.now() < deadline) {
+    await sleep(3000);
+    const res = await fetch(`${AI33_BASE}/v3/task/${taskId}`, {
+      headers: { "xi-api-key": opts.apiKey },
+    });
+    if (!res.ok && res.status >= 500) continue;
+    const { data } = await ai33Json<{ data: Ai33Task }>(res);
+    if (data.status === "error" || data.status === "failed") {
+      throw new Error(`ai33 görevi başarısız (parça ${index + 1}): ${data.error_message || data.status}`);
+    }
+    const transcript = data.metadata?.transcript_status;
+    if (transcript === "failed" || transcript === "error") {
+      throw new Error(`ai33 transcript üretilemedi (parça ${index + 1}).`);
+    }
+    if (data.status === "done" && data.metadata?.audio_url && data.metadata.json_url) return data;
+    if (data.progress !== undefined && data.progress !== lastProgress) {
+      lastProgress = data.progress;
+      opts.log(`ai33 parça ${index + 1}: %${data.progress}`);
+    }
+  }
+  throw new Error(`ai33 görevi zaman aşımına uğradı (parça ${index + 1}, task ${taskId}).`);
+}
+
+async function requestChunk(opts: TtsOptions, text: string, index: number): Promise<ChunkResult> {
+  const form = new FormData();
+  form.append("text", text);
+  form.append("voice_id", ai33VoiceId(opts.voiceId));
+  form.append("model_id", opts.modelId);
+  form.append("with_transcript", "true");
 
   let lastError = "";
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "xi-api-key": opts.apiKey, "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        audio_base64: string;
-        alignment: ElevenAlignment;
-      };
-      const file = path.join(opts.workDir, `chunk-${String(index).padStart(2, "0")}.mp3`);
-      fs.writeFileSync(file, Buffer.from(data.audio_base64, "base64"));
+    try {
+      const res = await fetch(`${AI33_BASE}/v3/text-to-speech`, {
+        method: "POST",
+        headers: { "xi-api-key": opts.apiKey },
+        body: form,
+      });
+      const { task_id } = await ai33Json<{ task_id: string }>(res);
+      opts.log(`ai33 parça ${index + 1} görevi: ${task_id}`);
+      const task = await waitForTask(opts, task_id, index);
+
+      const base = path.join(opts.workDir, `chunk-${String(index).padStart(2, "0")}`);
+      const file = `${base}.mp3`;
+      await download(task.metadata!.audio_url!, file);
+      await download(task.metadata!.json_url!, `${base}.json`);
+      const transcript = JSON.parse(fs.readFileSync(`${base}.json`, "utf8")) as { words: Ai33Word[] }[];
+      const words = transcript
+        .flatMap((t) => t.words)
+        .filter((w) => w.type === "word" && w.text.trim())
+        .map((w) => ({ word: w.text.trim(), start: w.start, end: w.end }));
+
       const duration = measureDuration(opts.ffmpegPath, file);
-      return { file, text, alignment: data.alignment, duration };
+      return { file, text, words, duration };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      const status = (err as { status?: number }).status;
+      opts.log(`ai33 parça ${index + 1} denemesi ${attempt} başarısız: ${lastError}`);
+      // 429 (limit) dışındaki 4xx hataları tekrarla düzelmez.
+      if (status && status >= 400 && status < 500 && status !== 429) break;
+      await sleep(attempt * 5000);
     }
-    lastError = `HTTP ${res.status}: ${(await res.text()).slice(0, 500)}`;
-    opts.log(`ElevenLabs parça ${index + 1} denemesi ${attempt} başarısız: ${lastError}`);
-    // 429 (limit) dışındaki 4xx hataları tekrarla düzelmez.
-    if (res.status >= 400 && res.status < 500 && res.status !== 429) break;
-    await new Promise((r) => setTimeout(r, attempt * 5000));
   }
-  throw new Error(`ElevenLabs isteği başarısız (parça ${index + 1}): ${lastError}`);
+  throw new Error(`ai33 TTS isteği başarısız (parça ${index + 1}): ${lastError}`);
 }
 
 /** MP3 süresini ffmpeg stderr'indeki son time= değerinden okur. */
@@ -125,30 +202,6 @@ export function measureDuration(ffmpegPath: string, file: string): number {
   if (!matches.length) throw new Error(`Süre okunamadı: ${file}`);
   const m = matches[matches.length - 1];
   return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
-}
-
-/** Karakter hizasından kelime zamanlarını çıkarır; offset parça başlangıcıdır. */
-function wordsFromAlignment(alignment: ElevenAlignment, offset: number): WordTiming[] {
-  const words: WordTiming[] = [];
-  let word = "";
-  let start = 0;
-  let end = 0;
-  const chars = alignment.characters;
-  for (let i = 0; i < chars.length; i++) {
-    const ch = chars[i];
-    if (/\s/.test(ch)) {
-      if (word) {
-        words.push({ word, start: offset + start, end: offset + end });
-        word = "";
-      }
-      continue;
-    }
-    if (!word) start = alignment.character_start_times_seconds[i];
-    word += ch;
-    end = alignment.character_end_times_seconds[i];
-  }
-  if (word) words.push({ word, start: offset + start, end: offset + end });
-  return words;
 }
 
 function formatSrtTime(seconds: number): string {
@@ -201,7 +254,7 @@ export interface TtsResult {
 }
 
 /**
- * Anlatımı seslendirir: parçalara böler, her parçayı with-timestamps ile alır,
+ * Anlatımı seslendirir: parçalara böler, her parçayı ai33 v3 ile (transcript dahil) alır,
  * ffmpeg concat ile tek MP3 yapar, kelime hizasını ve SRT'yi yazar.
  */
 export async function synthesize(opts: TtsOptions, narration: string): Promise<TtsResult> {
@@ -213,13 +266,7 @@ export async function synthesize(opts: TtsOptions, narration: string): Promise<T
   for (let i = 0; i < chunks.length; i++) {
     opts.log(`Ses parçası ${i + 1}/${chunks.length} üretiliyor...`);
     results.push(
-      await requestChunk(
-        opts,
-        chunks[i],
-        chunks[i - 1]?.slice(-500),
-        chunks[i + 1]?.slice(0, 500),
-        i
-      )
+      await requestChunk(opts, chunks[i], i)
     );
   }
 
@@ -227,7 +274,7 @@ export async function synthesize(opts: TtsOptions, narration: string): Promise<T
   const words: WordTiming[] = [];
   let offset = 0;
   for (const r of results) {
-    words.push(...wordsFromAlignment(r.alignment, offset));
+    words.push(...r.words.map((w) => ({ ...w, start: w.start + offset, end: w.end + offset })));
     offset += r.duration;
   }
 
@@ -255,7 +302,7 @@ export async function synthesize(opts: TtsOptions, narration: string): Promise<T
     alignmentPath,
     JSON.stringify(
       {
-        note: "Kelime zamanları ElevenLabs karakter hizasından; saniye cinsinden, voice.mp3'e göre.",
+        note: "Kelime zamanları ai33 transcript'inden; saniye cinsinden, voice.mp3'e göre.",
         words,
       },
       null,

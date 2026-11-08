@@ -168,7 +168,9 @@ Ortam:
 Tam otomatik kurallar (skill'in onay akışının yerine geçer):
 - Erken önizleme (bilgilendirme, onay kapısı DEĞİL): kurguya başlarken ÖNCE videonun ilk ~90 saniyesini (intro + ilk chapter kartı) 720p düşük boyutlu (crf 26 civarı) bir MP4 olarak ${path.join(params.jobDir, "preview.mp4")} yoluna render edip kaydet; panel bu dosyayı otomatik gösterir. Dosyayı yazdıktan SONRA onay/geri bildirim BEKLEMEDEN tam üretime devam et.
 - Onay/önizleme için DURMA: önizlemeyi gönderip bekleme yok, fotoğraf indirme onayı yok. Kendi contact-sheet kare kontrolünü yap, sorunları kendin düzelt, devam et.
-- Görsel gerekiyorsa yalnızca lisansı açık (kamu malı/CC) Wikimedia görsellerini kullan; erişemiyorsan veya emin değilsen fotoğrafsız, kodla çizilmiş sahnelerle ilerle.
+- Görsel yoğunluk (skill'deki "görsel gerekiyorsa" gevşekliğini ezer; "~50 sahne" hız ölçümüdür, tavan veya hedef değildir): uzun videoda en geç 4–6 saniyede bir yeni sahne veya sert kesme; chapter kartı dışında tek bir görsel 6 saniyeden uzun kalmasın.
+- Belgesel kanallar (machineink, Scamrupt ve What If dışındaki her kanal): dakikada en az 2 Wikimedia fotoğrafı. Yalnızca lisansı açık (kamu malı/CC) görseller; lisansı dosyada kontrol et. Bir vuruş için uygun fotoğraf bulamazsan, erişemezsen veya emin değilsen o vuruşu kodla çizilmiş sahneyle geç ve ilerle; onay isteme, üretimi durdurma.
+- What If kanalı: aynı 4–6 sn kesme temposu, tüm görseller piksel art. Fotoğraf arama, indirme ve dakikalık minimum yok.
 - Thumbnail: 3-4 varyant, tam renkli ve tanınır; soluk line-art thumbnail YAPMA. Fotoğraf yoksa güçlü tipografik + kodla çizilmiş varyant yap.
 
 Üretilecekler (teslim klasörü: ${params.outputDir} — klasörü oluştur):
