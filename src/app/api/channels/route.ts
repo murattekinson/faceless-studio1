@@ -22,6 +22,7 @@ export async function POST(request: Request) {
     visualStyle?: string;
     language?: string;
     voiceId?: string;
+    cta?: string;
   };
   try {
     body = await request.json();

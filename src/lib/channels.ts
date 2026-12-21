@@ -22,6 +22,18 @@ export interface CustomChannel {
   language: string;
   /** İsteğe bağlı ElevenLabs Voice ID. */
   voiceId?: string;
+  /** Reels: her videonun sonunda okunan sabit CTA cümlesi (boşsa REELS_CTA). */
+  cta?: string;
+  /** Reels: CTA bölümünde ekranda çıkan kısa kart yazısı (boşsa REELS_CTA_CARD). */
+  ctaCard?: string;
+  /** Reels: teslim kök klasörü (örn. Google Drive senkron klasörü). Boşsa Masaüstü/<Kanal> Reels. */
+  reelsOutputDir?: string;
+  /** Reels: kendi klip arşivin (dosya adları etiket). Malzeme sahnelerinde önce buraya bakılır. */
+  ownClipsDir?: string;
+  /** Uzun video işlerinde dikey reel üretilsin mi? false ise reel atlanır (varsayılan: true). */
+  reels?: boolean;
+  /** Ekonomi modu: kurgu Sonnet ile, sahneler 6–10 sn, tek tur / en fazla 2 alt ajanla kontrol. */
+  economy?: boolean;
 }
 
 export interface ChannelListItem extends Partial<CustomChannel> {
@@ -64,6 +76,21 @@ export function listChannels(): ChannelListItem[] {
   }));
   return [...builtin, ...custom];
 }
+
+/** Uzun video işinde reel üretilecek mi? Yalnız özel kanalda reels:false ile kapanır. */
+export function reelsEnabled(channel: string): boolean {
+  return findCustomChannel(channel)?.reels !== false;
+}
+
+/** Kanal ekonomi modunda mı? (özel kanalda economy:true) */
+export function economyEnabled(channel: string): boolean {
+  return findCustomChannel(channel)?.economy === true;
+}
+
+/** Ekonomi modunda kurgu/notlar oturumlarının modeli. */
+export const ECONOMY_EDIT_MODEL = "sonnet";
+/** Ekonomi modunda bir sahnenin uzun sayılma sınırı (sn). */
+export const ECONOMY_MAX_SCENE_SEC = 10;
 
 export function isBuiltinChannel(channel: string): boolean {
   return (BUILTIN_CHANNELS as readonly string[]).includes(channel);
@@ -110,6 +137,7 @@ export function addCustomChannel(input: {
   visualStyle?: string;
   language?: string;
   voiceId?: string;
+  cta?: string;
 }): CustomChannel {
   const name = (input.name ?? "").trim();
   const niche = (input.niche ?? "").trim();
@@ -137,6 +165,7 @@ export function addCustomChannel(input: {
     visualStyle: (input.visualStyle ?? "").trim(),
     language: (input.language ?? "").trim() || "İngilizce",
     ...(input.voiceId?.trim() ? { voiceId: input.voiceId.trim() } : {}),
+    ...(input.cta?.trim() ? { cta: input.cta.trim() } : {}),
   };
   writeCustomChannels([...custom, channel]);
   return channel;
@@ -174,5 +203,6 @@ export function channelProfilePrompt(channel: string): string {
   ].filter(Boolean);
   return `Bu kanal skill'de tanımlı değil; şu profille çalış:
 ${lines.map((l) => `- ${l}`).join("\n")}
-Skill'in genel kuralları (kaynak zorunluluğu, yapı, CTA, doğruluk, telif) bu kanal için de aynen geçerli; yalnızca kanal kimliğini yukarıdaki profilden al.`;
+Skill'in genel kuralları (kaynak zorunluluğu, yapı, CTA, doğruluk, telif) bu kanal için de aynen geçerli; yalnızca kanal kimliğini yukarıdaki profilden al.
+Görsel dil, altyazı, bileşen ve ses efekti konusunda profil skill ile çelişirse PROFİL geçerlidir (profil bir bileşeni yasaklıyorsa skill'de hazır bileşen olarak geçse de kullanma).`;
 }

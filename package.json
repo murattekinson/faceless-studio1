@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "job": "tsx scripts/run-job.ts"
+    "job": "tsx scripts/run-job.ts",
+    "dev:3001": "NEXT_DIST_DIR=.next-3001 next dev -p 3001"
   },
   "dependencies": {
     "ffmpeg-static": "^5.2.0",

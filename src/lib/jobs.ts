@@ -3,10 +3,14 @@ import path from "node:path";
 import { PROJECT_ROOT } from "./env";
 
 export type JobStep = "script" | "tts" | "edit" | "check";
-export type JobStatus = "running" | "done" | "failed";
+export type JobStatus = "queued" | "running" | "paused" | "done" | "failed";
+/** "long": uzun YouTube videosu (run-job), "reel": dikey stok-video reels (run-reel). */
+export type JobKind = "long" | "reel";
 
 export interface Job {
   id: string;
+  /** Yoksa "long" (eski işler). */
+  kind?: JobKind;
   /** Yerleşik kanal adı ("machineink", "Scamrupt", "What If") veya özel kanal id'si. */
   channel: string;
   topic: string;
@@ -81,18 +85,53 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+/** Aynı anda çalışabilecek iş sayısı (.env.local: MAX_CONCURRENT_JOBS, varsayılan 2). */
+export function maxConcurrentJobs(env: Record<string, string | undefined> = process.env): number {
+  const n = Number.parseInt(env.MAX_CONCURRENT_JOBS ?? "", 10);
+  return Number.isFinite(n) && n >= 1 ? n : 2;
+}
+
+/** Reels için ayrı sınır (.env.local: MAX_CONCURRENT_REELS, varsayılan 5). */
+export function maxConcurrentReels(env: Record<string, string | undefined> = process.env): number {
+  const n = Number.parseInt(env.MAX_CONCURRENT_REELS ?? "", 10);
+  return Number.isFinite(n) && n >= 1 ? n : 5;
+}
+
+export function jobKind(job: Pick<Job, "kind">): JobKind {
+  return job.kind === "reel" ? "reel" : "long";
+}
+
 /**
  * "running" görünen ama süreci ölmüş işleri failed'a çeker,
- * gerçekten çalışan işi döndürür. Aynı anda tek iş kuralı buna dayanır.
+ * gerçekten çalışan işleri döndürür. Eşzamanlı iş sınırı buna dayanır.
  */
-export function findRunningJob(): Job | null {
+export function listRunningJobs(): Job[] {
+  const running: Job[] = [];
   for (const job of listJobs()) {
-    if (job.status !== "running") continue;
-    if (job.pid && pidAlive(job.pid)) return job;
+    if (job.status !== "running" && job.status !== "paused") continue;
+    if (job.pid && pidAlive(job.pid)) {
+      // Duraklatılmış iş CPU/token harcamaz; eşzamanlılık sınırına sayılmaz.
+      if (job.status === "running") running.push(job);
+      continue;
+    }
     updateJob(job.id, {
       status: "failed",
       error: job.error ?? "Süreç beklenmedik şekilde sonlandı (bilgisayar uykuya geçmiş veya süreç öldürülmüş olabilir).",
     });
+  }
+  return running;
+}
+
+/** İş başlatılabilir mi? Değilse kullanıcıya gösterilecek hata metnini döndürür. */
+export function concurrencyBlocker(outputDir: string, maxJobs: number, kind: JobKind = "long"): string | null {
+  // Uzun videolar ve reels ayrı kulvarlarda sayılır.
+  const running = listRunningJobs().filter((j) => jobKind(j) === kind);
+  const sameDir = running.find((j) => j.outputDir === outputDir);
+  if (sameDir) {
+    return `Aynı teslim klasörüne yazan bir iş zaten çalışıyor: ${sameDir.topic}. Farklı bir konu gir ya da bitmesini bekle.`;
+  }
+  if (running.length >= maxJobs) {
+    return `Aynı anda en fazla ${maxJobs} iş çalışır; şu an çalışanlar: ${running.map((j) => j.topic).join(", ")}.`;
   }
   return null;
 }
@@ -112,4 +151,12 @@ export function outputDirForTopic(topic: string): string {
   const home = process.env.HOME || "/Users/tekin";
   const clean = topic.replace(/[/\\:]+/g, " ").trim().slice(0, 80);
   return path.join(home, "Desktop", `Faceless YouTube - ${clean}`);
+}
+
+/** Reel teslim klasörü: Masaüstü/<Kanal> Reels/<konu>/ */
+export function outputDirForReel(channelName: string, topic: string, root?: string): string {
+  const home = process.env.HOME || "/Users/tekin";
+  const clean = (t: string) => t.replace(/[/\\:]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  if (root && root.trim()) return path.join(root.trim(), clean(topic));
+  return path.join(home, "Desktop", `${clean(channelName)} Reels`, clean(topic));
 }

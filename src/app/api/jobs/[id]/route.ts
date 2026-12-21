@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
-import { findRunningJob, jobDir, logPath, readJob } from "@/lib/jobs";
+import { listRunningJobs, jobDir, logPath, readJob } from "@/lib/jobs";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +13,7 @@ export async function GET(
 ) {
   const { id } = await params;
   // Ölü süreçleri failed'a çeker (yan etki).
-  findRunningJob();
+  listRunningJobs();
 
   const job = readJob(id);
   if (!job) {

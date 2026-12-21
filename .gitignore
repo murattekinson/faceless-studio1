@@ -9,9 +9,19 @@ next-env.d.ts
 # env
 .env*.local
 
-# jobs (ses, log, ara dosyalar)
-/data/
+# jobs (ses, log, ara dosyalar) — kanal listesi hariç
+/data/*
+!/data/channels.json
 
 # misc
 .DS_Store
 *.tsbuildinfo
+/.next-*/
+
+# şablon paketleri (npm ile yeniden kurulabilir)
+/templates/*/node_modules
+**/node_modules/
+
+# python önbelleği
+__pycache__/
+*.pyc

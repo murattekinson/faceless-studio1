@@ -1,0 +1,46 @@
+/* Schienen Archiv — archive B/W + sepia, dark green band. Palette #1F3A2E #2E5E45 #C9B98F #F2EDE1 #111111 */
+html,body{margin:0;background:#000;overflow:hidden}
+#root{position:relative;width:1920px;height:1080px;overflow:hidden;background:#111111;color:#F2EDE1}
+#stage{position:absolute;inset:0}
+.sc{position:absolute;inset:0;overflow:hidden;transform-origin:50% 45%}
+.ar{background:#111111;background-image:radial-gradient(ellipse at 50% 42%,rgba(46,94,69,.22),transparent 62%),repeating-linear-gradient(0deg,rgba(201,185,143,.035) 0 1px,transparent 1px 6px)}
+.pa{background:#1a1916;background-image:radial-gradient(ellipse at 50% 45%,rgba(201,185,143,.13),transparent 65%)}
+.ph{background:#0c0c0c}
+.ph img.kb{position:absolute;left:0;top:0;transform-origin:0 0}
+img.arch{filter:grayscale(1) sepia(.32) contrast(1.1) brightness(.97)}
+img.mod{filter:saturate(.75) contrast(1.05)}
+.ph .shade{position:absolute;inset:0;background:linear-gradient(to bottom,rgba(0,0,0,.5) 0,transparent 20%,transparent 60%,rgba(0,0,0,.78) 100%)}
+.cred{position:absolute;right:22px;bottom:12px;font:400 21px JB;color:rgba(242,237,225,.75);max-width:1100px;text-align:right;z-index:3;text-shadow:0 1px 3px #000}
+svg{position:absolute;left:0;top:0;overflow:visible}
+.abs{position:absolute;width:max-content}
+.ser{font-family:Plex;font-weight:600;color:#F2EDE1;line-height:1.08}
+.mono{font-family:JB;font-weight:400;color:#F2EDE1;letter-spacing:2px}
+.ac{color:#C9B98F}.dim{color:rgba(242,237,225,.55)}.gr{color:#2E5E45}
+.chip{font:700 24px JB;letter-spacing:3px;color:#F2EDE1;background:#2E5E45;padding:8px 16px;border-left:6px solid #C9B98F}
+.lab{font:700 28px JB;letter-spacing:3px;color:#F2EDE1;background:rgba(31,58,46,.92);padding:12px 20px;border-left:6px solid #C9B98F}
+.lab small{display:block;font:400 20px JB;color:#C9B98F;letter-spacing:2px;margin-top:5px}
+.box{border:2px solid #C9B98F;background:rgba(17,17,17,.86)}
+.paper{background:#F2EDE1;color:#111;box-shadow:0 30px 70px rgba(0,0,0,.65)}
+.frame{background:#F2EDE1;padding:16px 16px 58px;box-shadow:0 30px 70px rgba(0,0,0,.7)}
+.frame img{display:block}
+.frame .fc{position:absolute;left:16px;right:16px;bottom:12px;font:700 22px JB;letter-spacing:2px;color:#1F3A2E;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.frame .fcr{position:absolute;right:18px;bottom:-30px;font:400 19px JB;color:rgba(242,237,225,.6);white-space:nowrap}
+.stamp{font:700 60px JB;letter-spacing:6px;color:#1F3A2E;border:6px solid #1F3A2E;padding:6px 26px;rotate:-7deg;background:rgba(242,237,225,.06)}
+.big{font-family:Osw;font-weight:700;color:#F2EDE1;line-height:1}
+.band{background:#1F3A2E;border-top:3px solid #C9B98F;border-bottom:3px solid #C9B98F}
+.sw{opacity:.3}.sw.on{opacity:1;color:#C9B98F}.sw.past{opacity:1}
+.corner{position:absolute;width:34px;height:34px;border-color:#C9B98F;border-style:solid}
+#caps{position:absolute;left:0;right:0;bottom:58px;text-align:center;z-index:20}
+#caps .cl{display:inline-block;max-width:1640px;font:800 56px/1.22 Inter;color:#F2EDE1;text-shadow:0 3px 0 rgba(0,0,0,.78),0 0 22px rgba(0,0,0,.92),0 0 6px rgba(0,0,0,.92);padding:0 40px}
+#caps span.fut{opacity:.42}#caps span.on{color:#C9B98F}
+#hud{position:absolute;left:56px;top:38px;right:56px;z-index:15;display:flex;justify-content:space-between;align-items:flex-start;font:400 19px JB;color:#F2EDE1;letter-spacing:3px}
+.brand{display:flex;align-items:center;gap:14px;background:rgba(31,58,46,.85);padding:8px 14px;border-left:4px solid #C9B98F}
+.brand b{color:#C9B98F;font-weight:700}.brand i{width:40px;height:2px;background:#C9B98F}
+#yr{border:2px solid #C9B98F;color:#C9B98F;padding:4px 16px;font:700 34px JB;background:rgba(17,17,17,.7);letter-spacing:2px}
+#card{position:absolute;inset:0;z-index:18;background-color:rgba(17,17,17,.99);background-image:repeating-linear-gradient(0deg,rgba(201,185,143,.04) 0 1px,transparent 1px 6px);display:none;flex-direction:column;align-items:center;justify-content:center}
+#card .cband{width:100%;background:#1F3A2E;border-top:3px solid #C9B98F;border-bottom:3px solid #C9B98F;padding:46px 0 52px;display:flex;justify-content:center}
+#card .ct{font:600 100px Plex;color:#F2EDE1;text-align:center;max-width:1650px;line-height:1.1}
+#card .ck{font:400 24px JB;color:#C9B98F;letter-spacing:8px;margin-bottom:38px;max-width:1700px;text-align:center}
+#card svg{position:relative;margin-top:34px}
+#grain{position:absolute;left:0;top:0;width:1920px;height:1080px;z-index:16;opacity:.09;mix-blend-mode:overlay;pointer-events:none}
+#vig{position:absolute;inset:0;z-index:14;background:radial-gradient(ellipse at center,transparent 55%,rgba(0,0,0,.55));pointer-events:none}

@@ -1,0 +1,37 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="fonts.css"><link rel="stylesheet" href="style.css">
+<style>
+html,body{width:1080px;height:1920px;background:#111}
+#reel{position:relative;width:1080px;height:1920px;overflow:hidden;background:#111;background-image:radial-gradient(ellipse at 50% 45%,rgba(46,94,69,.28),transparent 65%),repeating-linear-gradient(0deg,rgba(201,185,143,.035) 0 1px,transparent 1px 6px);color:#F2EDE1}
+#panel{position:absolute;left:0;top:600px;width:1080px;height:608px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.6)}
+#root{transform:scale(.5625);transform-origin:0 0}
+#hud,#card{display:none!important}
+#pframe{position:absolute;left:-14px;top:586px;width:1108px;height:636px}
+#caps{position:absolute!important;left:50px!important;right:50px!important;top:1330px!important;bottom:auto!important;text-align:center}
+#caps .cl{font:800 68px/1.22 Inter!important;max-width:980px!important;padding:0!important}
+.ruler{position:absolute;left:60px;right:60px;top:170px;height:24px;border-bottom:3px solid #C9B98F;background:repeating-linear-gradient(90deg,#C9B98F 0 2px,transparent 2px 24px);background-size:24px 12px;background-repeat:repeat-x;background-position:0 12px}
+#tag{position:absolute;left:60px;right:60px;top:205px;font:700 24px JB;letter-spacing:4px;color:#C9B98F;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#hook{position:absolute;left:60px;right:60px;top:262px;font:600 70px/1.12 Plex;color:#F2EDE1}
+#hook em{font-style:normal;color:#F2EDE1;background:#1F3A2E;padding:0 6px;box-shadow:inset 0 -4px 0 #C9B98F}
+#prog{position:absolute;left:60px;right:60px;top:1640px;height:10px;background:#1F3A2E}
+#prog i{display:block;height:100%;background:#C9B98F;width:0}
+#end{position:absolute;left:0;right:0;top:1700px;text-align:center;font:700 38px JB;letter-spacing:5px;color:#C9B98F;opacity:0}
+#wm{position:absolute;left:0;right:0;bottom:90px;text-align:center;font:700 38px JB;letter-spacing:14px;color:rgba(201,185,143,.5)}
+</style></head><body>
+<div id="reel"><div class="ruler"></div><div id="tag"></div><div id="hook"></div>
+<div id="pframe"><div class="corner" style="left:0;top:0;border-width:4px 0 0 4px"></div><div class="corner" style="right:0;top:0;border-width:4px 4px 0 0"></div><div class="corner" style="left:0;bottom:0;border-width:0 0 4px 4px"></div><div class="corner" style="right:0;bottom:0;border-width:0 4px 4px 0"></div></div>
+<div id="panel"><div id="root"><div id="stage"></div><div id="vig"></div><canvas id="grain" width="640" height="360"></canvas><div id="hud"></div><div id="card"></div></div></div>
+<div id="caps"></div><div id="prog"><i></i></div><div id="end">GANZE GESCHICHTE AUF DEM KANAL</div><div id="wm"></div></div>
+<script src="job.js"></script><script src="words.js"></script><script src="reels.js"></script><script src="photos.js"></script>
+<script src="node_modules/d3-array/dist/d3-array.min.js"></script><script src="node_modules/d3-geo/dist/d3-geo.min.js"></script><script src="node_modules/topojson-client/dist/topojson-client.min.js"></script><script src="geo.js"></script>
+<script src="engine.js"></script><script src="lib.js"></script><script src="lib2.js"></script><script src="scenes.js"></script>
+<script>
+const REELS=window.REELS;document.getElementById('tag').textContent=JOB.reelTag||JOB.kicker;document.getElementById('wm').textContent=JOB.brand;
+const R=REELS[+(new URLSearchParams(location.search).get('r')||0)];
+document.getElementById('hook').innerHTML=R.hook;
+window.REEL_LEN=R.b-R.a;
+window.renderReel=function(rt){render(R.a+rt);const L=R.b-R.a;document.querySelector('#prog i').style.width=(100*rt/L).toFixed(2)+'%';
+  document.getElementById('end').style.opacity=clamp((rt-(L-3))/.4);
+  document.getElementById('reel').style.opacity=Math.min(1,rt/.25,(L-rt)/.3);}
+</script>
+<script>document.fonts.load('600 40px Plex','Haydarpaşa').then(()=>document.fonts.ready).then(()=>Promise.all([...document.images].map(i=>i.decode().catch(()=>{})))).then(()=>{finalize();window.READY=true})</script>
+</body></html>

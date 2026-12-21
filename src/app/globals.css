@@ -105,6 +105,26 @@ button.secondary {
   border: 1px solid var(--border);
 }
 
+.job-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.badge.paused {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+button.danger {
+  background: transparent;
+  color: var(--red);
+  border: 1px solid var(--red);
+}
+
+button.danger:hover {
+  background: rgba(210, 61, 61, 0.12);
+}
+
 .error-box {
   background: rgba(210, 61, 61, 0.12);
   border: 1px solid var(--red);
@@ -225,3 +245,18 @@ h2 {
   font-size: 17px;
   margin: 0 0 12px;
 }
+
+/* Reels modu */
+.mode-tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+.field-topics { margin-bottom: 12px; }
+.field-topics textarea {
+  width: 100%;
+  font: inherit;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  resize: vertical;
+}
+.badge.queued { opacity: 0.75; }

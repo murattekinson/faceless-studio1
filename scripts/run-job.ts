@@ -7,13 +7,23 @@
  *   tsx scripts/run-job.ts <jobId> --from=edit # yalnız kurgu adımı
  */
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import ffmpegStatic from "ffmpeg-static";
 import { loadEnvLocal, PROJECT_ROOT } from "../src/lib/env";
-import { voiceIdForChannel } from "../src/lib/channels";
+import { ECONOMY_EDIT_MODEL, ECONOMY_MAX_SCENE_SEC, economyEnabled, reelsEnabled, voiceIdForChannel } from "../src/lib/channels";
 import { jobDir, logPath, readJob, updateJob } from "../src/lib/jobs";
-import { synthesize } from "../src/lib/elevenlabs";
-import { runClaude, scriptPrompt, scriptFixPrompt, editPrompt } from "../src/lib/claude";
+import { synthesize, measureDuration } from "../src/lib/elevenlabs";
+import { runClaudeWithRetry as runClaude, scriptPrompt, scriptFixPrompt, scenesPrompt, scenesFixPrompt, notesPrompt } from "../src/lib/claude";
+import {
+  CONTRACT_PATH,
+  dumpAndCheck,
+  formatChapters,
+  prepareEdit,
+  renderAll,
+  saveTemplateIfMissing,
+  skillExcerpt,
+} from "../src/lib/edit-pipeline";
 
 const jobId = process.argv[2];
 const fromEdit = process.argv.includes("--from=edit");
@@ -43,12 +53,26 @@ function ensureFfmpeg(): { ffmpegPath: string; binDir: string } {
   const binDir = path.join(PROJECT_ROOT, "data", "bin");
   fs.mkdirSync(binDir, { recursive: true });
   const link = path.join(binDir, "ffmpeg");
+  // Paralel işler aynı bağlantıyı kullanır: doğruysa dokunma, değilse
+  // geçici adla oluşturup atomik rename ile değiştir (çalışan işi kırmaz).
   try {
-    if (fs.existsSync(link)) fs.unlinkSync(link);
-    fs.symlinkSync(ffmpegStatic, link);
+    if (fs.readlinkSync(link) === ffmpegStatic) return { ffmpegPath: ffmpegStatic, binDir };
   } catch {
-    fs.copyFileSync(ffmpegStatic, link);
-    fs.chmodSync(link, 0o755);
+    // bağlantı yok ya da düz dosya
+  }
+  const tmp = `${link}.${process.pid}.tmp`;
+  try {
+    fs.rmSync(tmp, { force: true });
+    try {
+      fs.symlinkSync(ffmpegStatic, tmp);
+    } catch {
+      fs.copyFileSync(ffmpegStatic, tmp);
+      fs.chmodSync(tmp, 0o755);
+    }
+    fs.renameSync(tmp, link);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    if (!fs.existsSync(link)) throw err;
   }
   return { ffmpegPath: ffmpegStatic, binDir };
 }
@@ -93,7 +117,7 @@ function validateScript(targetWords: number): string[] {
 }
 
 /** Teslim klasörünü kontrol eder; eksik listesi döndürür. */
-function validateDelivery(outputDir: string): string[] {
+function validateDelivery(outputDir: string, reelsOn = true): string[] {
   const missing: string[] = [];
   const topMp4s = fs.existsSync(outputDir)
     ? fs.readdirSync(outputDir).filter((f) => f.toLowerCase().endsWith(".mp4"))
@@ -104,7 +128,7 @@ function validateDelivery(outputDir: string): string[] {
   const reels = fs.existsSync(reelsDir)
     ? fs.readdirSync(reelsDir).filter((f) => f.toLowerCase().endsWith(".mp4"))
     : [];
-  if (reels.length < 4) missing.push(`4 reel (bulunan: ${reels.length})`);
+  if (reelsOn && reels.length < 4) missing.push(`4 reel (bulunan: ${reels.length})`);
 
   if (!fs.existsSync(path.join(outputDir, "yayin-notlari.md"))) missing.push("yayin-notlari.md");
   return missing;
@@ -134,8 +158,10 @@ async function main(): Promise<void> {
   } else {
     updateJob(jobId, { step: "script" });
     log("Script adımı: Claude araştırıyor ve yazıyor...");
+    const scriptSession = randomUUID();
     await runClaude({
       ...claudeCommon,
+      sessionId: scriptSession,
       prompt: scriptPrompt({
         channel: job!.channel,
         topic: job!.topic,
@@ -149,6 +175,7 @@ async function main(): Promise<void> {
       await runClaude({
         ...claudeCommon,
         prompt: scriptFixPrompt(problems),
+        sessionId: scriptSession,
         continueSession: true,
       });
       problems = validateScript(targetWords);
@@ -187,24 +214,91 @@ async function main(): Promise<void> {
     );
   }
 
-  // 3) Kurgu
+  // 3) Kurgu — Claude yalnız yaratıcı kısmı yazar; render/miks/teslim runner'da.
   updateJob(jobId, { step: "edit" });
   fs.mkdirSync(job!.outputDir, { recursive: true });
-  log("Kurgu adımı: Claude videoyu, 4 reel'i, thumbnail'leri ve yayın notlarını üretiyor. Bu adım ~45-50 dk sürebilir.");
-  await runClaude({
-    ...claudeCommon,
-    prompt: editPrompt({
-      channel: job!.channel,
-      topic: job!.topic,
-      jobDir: dir,
-      outputDir: job!.outputDir,
-      ffmpegDir: binDir,
-    }),
+  const { editDir, fromTemplate } = prepareEdit({
+    jobDir: dir,
+    channel: job!.channel,
+    topic: job!.topic,
+    durationSec: measureDuration(ffmpegPath, mp3Path),
+    log,
   });
+  const toolEnv = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` };
+
+  // 3a) Sahneler (Claude). Devam modunda dosyalar geçerliyse atlanır.
+  const reelsOn = reelsEnabled(job!.channel);
+  const eco = economyEnabled(job!.channel);
+  const editModel = eco ? ECONOMY_EDIT_MODEL : undefined;
+  const maxScene = eco ? ECONOMY_MAX_SCENE_SEC : 6;
+  if (eco) log(`Ekonomi modu: kurgu ${ECONOMY_EDIT_MODEL} ile, sahneler 6–${ECONOMY_MAX_SCENE_SEC} sn, tek tur kontrol.`);
+  let check = fromEdit ? await dumpAndCheck(editDir, toolEnv, reelsOn, maxScene) : null;
+  if (check && !check.problems.length) {
+    log("Sahneler mevcut ve kontrolden geçiyor; Claude adımı atlandı.");
+  } else {
+    log("Kurgu 1/2: Claude sahneleri, reel seçimini ve thumbnail'leri yazıyor (render runner'da).");
+    const scenesSession = randomUUID();
+    await runClaude({
+      ...claudeCommon,
+      model: editModel,
+      sessionId: scenesSession,
+      prompt:
+        scenesPrompt({
+          channel: job!.channel,
+          topic: job!.topic,
+          jobDir: dir,
+          editDir,
+          fromTemplate,
+          contractPath: CONTRACT_PATH,
+        }) +
+        (check && fs.existsSync(path.join(editDir, "scenes.js"))
+          ? `\n\nDEVAM: Önceki oturum scenes.js ve diğer dosyaları büyük ölçüde yazdı; baştan yazma. Eksikleri tamamla ve şu sorunları düzelt:\n- ${check.problems.join("\n- ")}`
+          : ""),
+    });
+    check = await dumpAndCheck(editDir, toolEnv, reelsOn, maxScene);
+    for (let round = 1; check.problems.length && round <= 2; round++) {
+      log(`Sahne kontrolü geçmedi (tur ${round}):\n- ${check.problems.join("\n- ")}`);
+      await runClaude({
+        ...claudeCommon,
+        model: editModel,
+        sessionId: scenesSession,
+        continueSession: true,
+        prompt: scenesFixPrompt(check.problems),
+      });
+      check = await dumpAndCheck(editDir, toolEnv, reelsOn, maxScene);
+    }
+    const blocking = check.problems.filter((p) => !p.startsWith("6 sn'den uzun"));
+    if (blocking.length) throw new Error(`Sahneler hazır değil: ${blocking.join(" | ")}`);
+    if (check.problems.length) log(`Kalan uyarılar (devam ediliyor): ${check.problems.join(" | ")}`);
+  }
+
+  // 3b) Render, miks, önizleme, reels, thumbnail (token harcamaz)
+  await renderAll({ editDir, jobDir: dir, outputDir: job!.outputDir, env: toolEnv, log, reels: reelsOn });
+
+  // 3c) Yayın notları (Claude, küçük ayrı oturum)
+  const chapters = formatChapters(check.chapters);
+  fs.writeFileSync(path.join(editDir, "chapters.txt"), chapters);
+  if (!fs.existsSync(path.join(job!.outputDir, "yayin-notlari.md"))) {
+    log("Kurgu 2/2: Claude yayın notlarını yazıyor.");
+    await runClaude({
+      ...claudeCommon,
+      model: editModel,
+      sessionId: randomUUID(),
+      prompt: notesPrompt({
+        channel: job!.channel,
+        topic: job!.topic,
+        jobDir: dir,
+        editDir,
+        outputDir: job!.outputDir,
+        skillNotes: skillExcerpt("notes", job!.channel),
+        chapters,
+      }),
+    });
+  }
 
   // 4) Teslim kontrolü
   updateJob(jobId, { step: "check" });
-  const missing = validateDelivery(job!.outputDir);
+  const missing = validateDelivery(job!.outputDir, reelsOn);
   if (missing.length) {
     throw new Error(
       `Teslim eksik: ${missing.join(", ")}. Panelden "Devam et" ile yalnız kurgu adımını yeniden başlatabilirsin.`
@@ -217,12 +311,17 @@ async function main(): Promise<void> {
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(job!.outputDir, f));
   }
 
+  saveTemplateIfMissing(editDir, job!.channel, log);
   updateJob(jobId, { status: "done", step: "check" });
   log(`İş tamamlandı. Teslim klasörü: ${job!.outputDir}`);
 }
 
+// İptal: panel süreç grubuna SIGTERM gönderir; durum zaten "iptal" olarak yazıldı.
+process.on("SIGTERM", () => process.exit(143));
+
 main().catch((err: unknown) => {
   const message = err instanceof Error ? err.message : String(err);
+  if (readJob(jobId)?.error === "Kullanıcı iptal etti.") process.exit(143);
   log(`HATA: ${message}`);
   updateJob(jobId, { status: "failed", error: message });
   process.exit(1);

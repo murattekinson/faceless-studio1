@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { PROJECT_ROOT } from "./env";
-import { channelProfilePrompt } from "./channels";
+import { channelProfilePrompt, economyEnabled, findCustomChannel, reelsEnabled } from "./channels";
 
 export interface ClaudeRunOptions {
   claudeBin: string;
@@ -10,8 +10,16 @@ export interface ClaudeRunOptions {
   addDirs: string[];
   /** PATH'e eklenecek klasörler (ffmpeg için). */
   extraPathDirs: string[];
-  /** true ise aynı cwd'deki son oturuma devam eder (düzeltme turu). */
+  /**
+   * Oturum kimliği (UUID). continueSession yoksa yeni oturum bu kimlikle açılır;
+   * varsa bu kimlikli oturuma devam edilir. Paralel işlerde "-c" (cwd'deki son
+   * oturum) başka işin oturumunu yakalayabileceği için kimlik zorunlu tutulur.
+   */
+  sessionId: string;
+  /** true ise sessionId'li oturuma devam eder (düzeltme turu). */
   continueSession?: boolean;
+  /** Claude modeli (örn. "sonnet"); boşsa hesabın varsayılanı. */
+  model?: string;
   log: (line: string) => void;
 }
 
@@ -19,6 +27,36 @@ export interface ClaudeRunOptions {
  * Claude Code'u -p + stream-json ile çalıştırır; asistan metnini ve araç
  * kullanımını log'a akıtır. Çıkış kodu 0 değilse hata fırlatır.
  */
+/** Geçici ağ/sunucu hatası mı? (Kullanım limiti hariç: onu beklemek anlamsız.) */
+function isTransient(text: string): boolean {
+  if (/hit your .*limit|usage credits/i.test(text)) return false;
+  return /API Error|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|Can't reach|overloaded|\b5\d\d\b|fetch failed/i.test(text);
+}
+
+/**
+ * runClaude + geçici hatada otomatik devam: 60 sn bekleyip AYNI oturumu
+ * kaldığı yerden sürdürür (en fazla 3 kez), böylece yapılan iş baştan yazılmaz.
+ */
+export async function runClaudeWithRetry(opts: ClaudeRunOptions): Promise<void> {
+  let current = opts;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await runClaude(current);
+      return;
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (attempt >= 3 || !isTransient(msg)) throw err;
+      opts.log(`Bağlantı hatası; 60 sn sonra aynı oturum kaldığı yerden sürdürülecek (deneme ${attempt + 1}/3).`);
+      await new Promise((r) => setTimeout(r, 60_000));
+      current = {
+        ...opts,
+        continueSession: true,
+        prompt: "Bağlantı koptuğu için oturum yarıda kaldı. Kaldığın yerden devam et; tamamladığın işi tekrarlama.",
+      };
+    }
+  }
+}
+
 export function runClaude(opts: ClaudeRunOptions): Promise<void> {
   const args = [
     "-p",
@@ -29,7 +67,9 @@ export function runClaude(opts: ClaudeRunOptions): Promise<void> {
     "--permission-mode",
     "bypassPermissions",
   ];
-  if (opts.continueSession) args.push("-c");
+  if (opts.model) args.push("--model", opts.model);
+  if (opts.continueSession) args.push("--resume", opts.sessionId);
+  else args.push("--session-id", opts.sessionId);
   for (const dir of opts.addDirs) args.push("--add-dir", dir);
 
   const env = { ...process.env };
@@ -37,6 +77,7 @@ export function runClaude(opts: ClaudeRunOptions): Promise<void> {
     env.PATH = `${opts.extraPathDirs.join(":")}:${env.PATH ?? ""}`;
   }
 
+  let lastResult = "";
   return new Promise((resolve, reject) => {
     const child = spawn(opts.claudeBin, args, {
       cwd: PROJECT_ROOT,
@@ -53,6 +94,12 @@ export function runClaude(opts: ClaudeRunOptions): Promise<void> {
           type?: string;
           subtype?: string;
           result?: string;
+          num_turns?: number;
+          usage?: {
+            cache_read_input_tokens?: number;
+            cache_creation_input_tokens?: number;
+            output_tokens?: number;
+          };
           message?: {
             content?: Array<{
               type?: string;
@@ -77,7 +124,15 @@ export function runClaude(opts: ClaudeRunOptions): Promise<void> {
             }
           }
         } else if (event.type === "result") {
+          lastResult = String(event.result ?? "");
           opts.log(`[claude:sonuç] ${event.subtype ?? ""} ${String(event.result ?? "").slice(0, 400)}`);
+          const u = event.usage;
+          if (u) {
+            const k = (n?: number) => `${((n ?? 0) / 1000).toFixed(0)}k`;
+            opts.log(
+              `[claude:kullanım] ${event.num_turns ?? "?"} tur · cache-read ${k(u.cache_read_input_tokens)} · cache-write ${k(u.cache_creation_input_tokens)} · çıktı ${k(u.output_tokens)}`
+            );
+          }
         }
       } catch {
         opts.log(`[claude:ham] ${trimmed.slice(0, 300)}`);
@@ -99,7 +154,7 @@ export function runClaude(opts: ClaudeRunOptions): Promise<void> {
     child.on("close", (code) => {
       if (buffer.trim()) handleLine(buffer);
       if (code === 0) resolve();
-      else reject(new Error(`Claude ${code} koduyla çıktı.`));
+      else reject(new Error(`Claude ${code} koduyla çıktı.${lastResult ? ` ${lastResult.slice(0, 300)}` : ""}`));
     });
   });
 }
@@ -141,45 +196,99 @@ ${problems.map((p) => `- ${p}`).join("\n")}
 script.md ve voiceover.txt dosyalarını aynı yerlerine, sorunları giderecek şekilde yeniden yaz. Soru sorma.`;
 }
 
-export function editPrompt(params: {
+/** Kurgu oturumu 1: sahneler, reel seçimi, thumbnail tasarımı ve kare kontrolü. */
+export function scenesPrompt(params: {
   channel: string;
   topic: string;
   jobDir: string;
-  outputDir: string;
-  ffmpegDir: string;
+  editDir: string;
+  fromTemplate: boolean;
+  contractPath: string;
 }): string {
   const profile = channelProfilePrompt(params.channel);
-  return `Önce ${path.join(PROJECT_ROOT, ".claude/skills/faceless-video-uretim/SKILL.md")} dosyasını oku ve oradaki kurallara uy. Bu, Claude Code ortamında (Murat'ın Mac'inde, localhost otomasyonu içinde) çalışan TAM OTOMATİK bir üretimdir; skill'deki bulut-konteyner/device_bash/SendUserFile mekanizmaları yerine doğrudan Bash ve dosya araçlarını kullan.
+  const e = params.editDir;
+  const reelsOn = reelsEnabled(params.channel);
+  const eco = economyEnabled(params.channel);
+  const reelFile = reelsOn ? ", reel.html" : "";
+  const engine = params.fromTemplate
+    ? `Kanal şablonu kurgu klasörüne kopyalandı: engine.js, lib.js, style.css, index.html${reelFile}, tools/, node_modules. Bunlar önceki videolarda onaylanmış motor; YENİDEN YAZMA ve eski işlerin klasörlerine (data/jobs/*) BAKMA. engine.js ve lib.js'i birer kez oku (API'yi öğrenmek için), sonra tekrar okuma. Bu videoya özel çizimleri lib2.js'e yaz. Motorda gerçek bir hata bulursan küçük bir Edit ile düzelt ve sonuç mesajında belirt.`
+    : `Bu kanal için henüz şablon yok. Motoru skill'deki kanal görsel diline göre bu klasörde kur (engine.js, lib.js, style.css, index.html${reelFile}; tools/ hazır). Sözleşmeye uy ki runner render edebilsin; başarılı teslimden sonra motor bu kanalın şablonu olarak saklanacak, bu yüzden videoya özel olanı lib2.js / scenes.js'te tut. Mimari örneği gerekirse ${path.join(PROJECT_ROOT, "templates/machineink")} içindeki engine.js'e bir kez bakabilirsin.`;
+  return `Bu bir TAM OTOMATİK kurgu oturumu (Murat'ın Mac'i, localhost otomasyonu). Soru sorma, onay bekleme.
+
+Önce şu iki dosyayı oku:
+- ${path.join(e, "SKILL.auto.md")}: faceless-video-uretim skill'inin otomasyonda geçerli bölümleri. Görsel kalite, yoğunluk, palet, chapter, reel ve thumbnail kuralları aynen geçerli.
+- ${params.contractPath}: runner ile senin aranda dosya sözleşmesi ve araçlar.
+${profile ? `\n${profile}\n` : ""}
+Kanal: ${params.channel}
+Konu: ${params.topic}
+Senaryo + chapter başlıkları + kaynaklar: ${path.join(params.jobDir, "script.md")}
+Kurgu klasörü: ${e} (words.js, job.js, photos.js hazır; kelime zamanları alignment.json'dan alındı, yeniden hizalama YAPMA)
+
+${engine}
+
+Senin işin (yalnız bunlar):
+1. job.js'te kicker / intro / reelTag'i konuya göre düzenle.
+2. scenes.js (+ gerekirse lib2.js): ${eco ? "EKONOMİ MODU görsel yoğunluk: sahne süresi 6–10 sn (tam ekran fotoğraf + yavaş Ken Burns bu süreyi taşır); skill'deki 4–6 sn kuralı bu kanalda GEÇERLİ DEĞİL, DIAG.long'da 10 sn'ye kadar sahneler sorun sayılmaz. Hedef: dakikada ~7–9 sahne" : "skill'deki görsel yoğunluk (en geç 4–6 sn'de yeni sahne veya sert kesme; chapter kartı dışında tek görsel 6 sn'den uzun kalmasın)"}, chapter kartları (CH), efektler (sfx).
+3. Belgesel kanallarda (machineink, Scamrupt ve What If dışındaki her kanal) dakikada en az 2 Wikimedia fotoğrafı: tools/search.py → tools/fetch.py → tools/photos.py. Lisansı açık olmayanı kullanma. Uygun fotoğraf yoksa o vuruşu kodla çiz ve devam et. What If'te fotoğraf yok, tümü piksel art.
+${reelsOn ? "4. reels.json: skill'deki seçim kurallarıyla tam 4 reel (30–50 sn, kendi içinde mini hikâye, ilk saniyede kanca, chapter kartına taşmayan aralık)." : "4. Bu kanalda REEL YOK: reels.json, reel.html yazma, reel seçimi ve reel kontrolü yapma."}
+5. thumbs.html: skill'deki thumbnail kuralları, 3–4 varyant, tam renkli ve tanınır.
+
+Kalite kontrolü (atlama):
+- node tools/dump.js → DIAG.missing / DIAG.long / PAGEERR temiz olmalı.
+- Her sahneden süresinin ~%75'inde bir kare (tools/still.js) → tools/sheet.py ile 6'lık contact sheet'ler (cs/ altına; her hücrede dosya adı = zaman).
+${eco ? `- EKONOMİ MODU kontrolü (aşağıdaki genel kontrol maddelerinin YERİNE geçer): dump.js temiz olsun. Sahnelerden kare al, 6'lık contact sheet'ler yap; sheet'leri EN FAZLA 2 alt ajana böl (biri thumbnail'leri de kontrol etsin), TEK TUR. Bulguları düzelt, düzeltmeden sonra yeniden alt ajan kontrolü YAPMA (yalnız dump.js). Wikimedia arama hatası verirse en fazla 2 deneme yap, sonra o vuruşu çiz ve devam et.\n- (Aşağıdaki ayrıntılı kontrol maddeleri ekonomi modunda yalnız alt ajan görev metni için referanstır.)\n` : ""}- Contact sheet'lere KENDİN BAKMA: görseller ana bağlamda birikip her turda yeniden okunuyor. Sheet'leri 4'erli gruplara böl ve her grup için Agent aracıyla bir alt ajan başlat (hepsini aynı mesajda paralel; model belirtme, aynı model kullanılsın). Alt ajana verilecek görev: "Şu contact sheet'lere Read ile bak: <yollar>. 1920×1080 belgesel videosunun kareleri; altyazı kutusu altta. Her sorunlu kare için tek satır yaz: <dosya/zaman> — <sorun> — <önerilen düzeltme>. Aranacaklar: metin taşması/kırpılması, üst üste binen öğeler, altyazının örttüğü özne, boş veya zayıf sahne, bulanık/yanlış ölçekli görsel, okunmayan küçük yazı, palet dışı renk. Sorun yoksa 'TEMİZ' yaz. Dosya değiştirme." Bulgulara göre scenes.js/lib2.js'i düzelt.
+- Düzeltmeden sonra yalnız değişen sahnelerin karelerini yeni bir sheet'e koy ve aynı şekilde bir alt ajana kontrol ettir.
+- ${reelsOn ? "Reel (1–2 kare; reels.js'i reels.json'dan kendin üret) ve thumbnail" : "Thumbnail"} (node tools/thumbs.js) görsellerini de aynı yöntemle tek bir alt ajana kontrol ettir; thumbnail için ek ölçüt: konu anında tanınıyor mu, metin mobilde okunur mu, renkler tam ve canlı mı.
+
+Verimlilik kuralları (kaliteyi etkilemez, gereksiz token harcamasını keser):
+- Render, ses miksi, önizleme MP4'ü, reel MP4'leri, teslim sıkıştırması ve teslim klasörüne kopyalama RUNNER'IN işi: bunları başlatma, arka plan süreci açma, bekleme veya izleme yapma (Monitor/ScheduleWakeup/sleep yok).
+- Uzun komut çıktısını dosyaya yönlendir, yalnız son satırları/özeti yazdır (örn. \`> logs/x.log 2>&1; tail -5 logs/x.log\`). npm ls, büyük JSON, words.js, sfx.json gibi dosyaları cat etme.
+- Yazdığın dosyayı tekrar baştan okuma; değişiklikleri Edit ile yap, scenes.js'i baştan yeniden yazma.
+- Görsellere ana oturumda Read ile bakma (yukarıdaki alt ajan yöntemi); görselleri gerekenden büyük üretme.
+
+Bitirdiğinde runner dosyaları doğrulayıp render'a geçecek; sorun bulursa aynı oturumda sana liste ile döner. Sonunda tek paragraf özet yaz (sahne sayısı, chapter'lar, fotoğraf sayısı, dikkat edilecek nokta).`;
+}
+
+export function scenesFixPrompt(problems: string[]): string {
+  return `Runner kontrolü şu sorunları buldu:
+${problems.map((p) => `- ${p}`).join("\n")}
+
+Bunları düzelt (Edit ile), node tools/dump.js ile doğrula, değişen sahnelerin karelerine bak. Render başlatma, soru sorma.`;
+}
+
+/** Kurgu oturumu 2: yayın metinleri. Küçük, temiz bağlamla ayrı oturum. */
+export function notesPrompt(params: {
+  channel: string;
+  topic: string;
+  jobDir: string;
+  editDir: string;
+  outputDir: string;
+  skillNotes: string;
+  chapters: string;
+}): string {
+  const profile = channelProfilePrompt(params.channel);
+  const credits = path.join(params.editDir, "photos_raw", "meta.json");
+  const lang = findCustomChannel(params.channel)?.language || "İngilizce";
+  const reelsOn = reelsEnabled(params.channel);
+  return `Bu TAM OTOMATİK bir akış; soru sorma. Video${reelsOn ? ", reels" : ""} ve thumbnail'ler üretildi. Görevin yalnızca yayın metinlerini yazmak.
+
+Skill'in ilgili kuralları:
+<skill>
+${params.skillNotes}
+</skill>
 ${profile ? `\n${profile}\n` : ""}
 Kanal: ${params.channel}
 Konu: ${params.topic}
 
-Girdiler (hepsi hazır, yeniden üretme):
-- Senaryo + chapter başlıkları + kaynaklar: ${path.join(params.jobDir, "script.md")}
-- Seslendirme: ${path.join(params.jobDir, "voice.mp3")}
-- Altyazı: ${path.join(params.jobDir, "voice.srt")}
-- Kelime hizası: ${path.join(params.jobDir, "alignment.json")} (ElevenLabs karakter zamanlarından; pocketsphinx hizalaması YAPMA, bu dosyayı kullan)
-
-Ortam:
-- ffmpeg: ${params.ffmpegDir} içinde (PATH'e eklendi).
-- Chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome". Sahne render'ında headless kullanabilirsin (puppeteer-core'u npm ile kurabilirsin).
-- Ara dosyalar: ${path.join(params.jobDir, "edit")} klasörüne.
-
-Tam otomatik kurallar (skill'in onay akışının yerine geçer):
-- Erken önizleme (bilgilendirme, onay kapısı DEĞİL): kurguya başlarken ÖNCE videonun ilk ~90 saniyesini (intro + ilk chapter kartı) 720p düşük boyutlu (crf 26 civarı) bir MP4 olarak ${path.join(params.jobDir, "preview.mp4")} yoluna render edip kaydet; panel bu dosyayı otomatik gösterir. Dosyayı yazdıktan SONRA onay/geri bildirim BEKLEMEDEN tam üretime devam et.
-- Onay/önizleme için DURMA: önizlemeyi gönderip bekleme yok, fotoğraf indirme onayı yok. Kendi contact-sheet kare kontrolünü yap, sorunları kendin düzelt, devam et.
-- Görsel yoğunluk (skill'deki "görsel gerekiyorsa" gevşekliğini ezer; "~50 sahne" hız ölçümüdür, tavan veya hedef değildir): uzun videoda en geç 4–6 saniyede bir yeni sahne veya sert kesme; chapter kartı dışında tek bir görsel 6 saniyeden uzun kalmasın.
-- Belgesel kanallar (machineink, Scamrupt ve What If dışındaki her kanal): dakikada en az 2 Wikimedia fotoğrafı. Yalnızca lisansı açık (kamu malı/CC) görseller; lisansı dosyada kontrol et. Bir vuruş için uygun fotoğraf bulamazsan, erişemezsen veya emin değilsen o vuruşu kodla çizilmiş sahneyle geç ve ilerle; onay isteme, üretimi durdurma.
-- What If kanalı: aynı 4–6 sn kesme temposu, tüm görseller piksel art. Fotoğraf arama, indirme ve dakikalık minimum yok.
-- Thumbnail: 3-4 varyant, tam renkli ve tanınır; soluk line-art thumbnail YAPMA. Fotoğraf yoksa güçlü tipografik + kodla çizilmiş varyant yap.
-
-Üretilecekler (teslim klasörü: ${params.outputDir} — klasörü oluştur):
-1. Uzun video: 1080p 30fps 16:9 MP4, kanala uygun görsel dil, kelime kelime altyazı, chapter kartları, ses miksi (müzik/efekt anlatımı bastırmasın), teslim sıkıştırması. Dosya adı: video.mp4
-2. Reels/ altına TAM 4 dikey reel (9:16 1080x1920, 30-50 sn, skill'deki düzen), adları reel-1.mp4 ... reel-4.mp4
-3. Thumbnails/ altına thumbnail varyantları (1280x720 PNG/JPG).
-4. ${path.join(params.outputDir, "yayin-notlari.md")} — yayın metinleri DOSYAYA yazılır (sohbete değil):
-   - Uzun video: 5 başlık önerisi (her biri hangi thumbnail ile), YouTube açıklaması (kanca paragrafı, 0:00'dan başlayan chapter listesi gerçek ses zamanlarıyla, yorum sorusu, kaynak satırı, varsa fotoğraf atıfları, 6-8 hashtag), etiket listesi.
-   - Her reel için: başlık, İngilizce açıklama (kanca + bağlam + yorum sorusu + "Full story → link in bio" + 5-6 hashtag) ve önerilen paylaşım sırası.
-
-Uzun render'ları parçalara bölerek arka planda nohup ile çalıştırabilirsin ama bitmelerini bekleyip birleştirmeden işi bitirme. İş bitmeden durma, soru sorma. Bittiğinde teslim klasöründe video.mp4, Reels/reel-1..4.mp4, Thumbnails/ ve yayin-notlari.md eksiksiz olmalı.`;
+Girdiler:
+- Senaryo + kaynaklar: ${path.join(params.jobDir, "script.md")}
+${reelsOn ? `- Reels (aralık + kanca): ${path.join(params.editDir, "reels.json")}\n` : ""}- Thumbnail'ler: ${path.join(params.outputDir, "Thumbnails")} (başlıklarla eşlemek için her birine bir kez bak)
+- Fotoğraf atıfları (varsa): ${credits}
+- Gerçek ses zamanlarıyla chapter listesi (olduğu gibi kullan):
+${params.chapters}
+Çıktı: ${path.join(params.outputDir, "yayin-notlari.md")} — yayın metinleri DOSYAYA yazılır:
+- Tüm yayın metinleri (başlıklar, açıklamalar, etiketler, hashtag'ler) ${lang} yazılır.
+- Uzun video: 5 başlık önerisi (her biri hangi thumbnail dosyasıyla) ve tercihin, YouTube açıklaması (kanca paragrafı, yukarıdaki chapter listesi, yorum sorusu, kaynak satırı, varsa fotoğraf atıfları, 6–8 hashtag), etiket listesi.
+${reelsOn ? "" : "(Bu kanalda reel yok; reel bölümü yazma.)\n"}${reelsOn ? `- Her reel için (reel-1..reel-4): başlık, ${lang} açıklama (kanca + bağlam + yorum sorusu + "tam video → bio'daki link" anlamında ${lang} bir satır + 5–6 hashtag) ve önerilen paylaşım sırası.` : ""}
+Dosyayı yazınca bitir.`;
 }

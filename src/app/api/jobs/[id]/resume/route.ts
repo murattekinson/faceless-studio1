@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
-import { findRunningJob, jobDir, readJob, updateJob } from "@/lib/jobs";
-import { spawnJobProcess } from "@/lib/spawn-job";
+import { loadEnvLocal } from "@/lib/env";
+import { concurrencyBlocker, jobDir, jobKind, maxConcurrentJobs, readJob, updateJob } from "@/lib/jobs";
+import { spawnJobProcess, startQueuedReels } from "@/lib/spawn-job";
 
 export const dynamic = "force-dynamic";
 
@@ -16,15 +17,18 @@ export async function POST(
   if (!job) {
     return NextResponse.json({ error: "İş bulunamadı." }, { status: 404 });
   }
-  if (job.status === "running") {
-    return NextResponse.json({ error: "Bu iş zaten çalışıyor." }, { status: 409 });
+  if (job.status === "running" || job.status === "paused" || job.status === "queued") {
+    return NextResponse.json({ error: "Bu iş zaten çalışıyor veya durdurulmuş; durdurulmuşsa Sürdür'ü kullan." }, { status: 409 });
   }
-  const running = findRunningJob();
-  if (running) {
-    return NextResponse.json(
-      { error: `Zaten çalışan bir iş var: ${running.topic}.` },
-      { status: 409 }
-    );
+  if (jobKind(job) === "reel") {
+    // Reel kaldığı yerden sürer (reel.json, ses ve hazır sahneler korunur); kulvar doluysa sıraya girer.
+    updateJob(id, { status: "queued", error: undefined });
+    startQueuedReels();
+    return NextResponse.json({ job: readJob(id) });
+  }
+  const blocker = concurrencyBlocker(job.outputDir, maxConcurrentJobs(loadEnvLocal()));
+  if (blocker) {
+    return NextResponse.json({ error: blocker }, { status: 409 });
   }
 
   const hasAudio =
